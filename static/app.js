@@ -28,6 +28,15 @@ const $ = (id) => document.getElementById(id);
 const fmt = (n) => Math.round(n || 0).toLocaleString("ru-RU");
 const esc = (s) => { const d = document.createElement("div"); d.textContent = s == null ? "" : s; return d.innerHTML; };
 const fmtPct = (v) => { v = Number(v) || 0; return v.toFixed(v < 1 ? 3 : 2).replace(".", ",") + "%"; };
+// Числа на осях: до d знаков после запятой, хвостовые нули обрезаются
+// (12,50 → 12,5; 12,00 → 12).
+const fmtDec = (v, d = 2) => Number(v).toFixed(d).replace(/\.?0+$/, "").replace(".", ",");
+// Проценты на осях: точность подстраивается под масштаб (мелкие доли ОТП
+// вида 0,008% не схлопываются в одинаковые «0,01%»).
+const fmtPctAxis = (v) => {
+  const a = Math.abs(Number(v) || 0);
+  return fmtDec(v, a && a < 0.05 ? 3 : a < 1 ? 2 : 1) + "%";
+};
 const signPct = (v, d = 1) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(d).replace(".", ",") + " %";
 
 const C = {
@@ -37,13 +46,14 @@ const C = {
 const PIE_COLORS = ["#6C4CF1", "#7AB829", "#FF7A1A", "#22B8CF", "#E8467C",
   "#F5B301", "#2F9E6E", "#9B5DE5", "#3D7BF0", "#FF6B6B"];
 const OTHERS_COLOR = "#C7CCD8";
-// Различимые цвета по годам (для сезонности) и категориальная палитра (15).
-const YEAR_COLORS = ["#3D7BF0", "#21A36B", "#FF7A1A", "#E8467C", "#6C4CF1", "#F5B301"];
+// Палитра лет для сезонности: максимально различимые тона (без пар
+// синий/фиолетовый и оранжевый/красный, которые сливались).
+const YEAR_COLORS = ["#0B5FA5", "#2E9E44", "#F2B705", "#E8467C", "#00B3B3", "#6B7280"];
 const CAT_COLORS = ["#6C4CF1", "#7AB829", "#FF7A1A", "#22B8CF", "#E8467C",
   "#F5B301", "#2F9E6E", "#9B5DE5", "#3D7BF0", "#FF6B6B", "#12B886", "#FA5252",
   "#4C6EF5", "#BE4BDB", "#FD7E14"];
 // Фирменные цвета банков (для конкурентных графиков) — совпадают с реальными
-// брендами (напр. Газпромбанк — тёмно-синий). Неизвестный банк получит цвет
+// брендами (напр. Газпромбанк — темно-синий). Неизвестный банк получит цвет
 // из категориальной палитры по хешу имени.
 const BRAND_COLORS = {
   "ОТП": "#7AB829", "Сбер": "#21A038", "Т-Банк": "#F5C400", "Альфа": "#EF3124",
@@ -54,24 +64,25 @@ const BRAND_COLORS = {
 };
 const brandColor = (b) => BRAND_COLORS[b] || CAT_COLORS[(hashStr(b) % CAT_COLORS.length)];
 
-// Пресеты банков: отображаемое имя -> брендовый запрос для API. Топ-банки по
-// умолчанию + словарь для распознавания добавленного пользователем банка.
+// Пресеты банков: отображаемое имя -> брендовые запросы для API (несколько,
+// если бренд переименовывался — ряды суммируются). «Т-Банк» включает
+// «Тинькофф», иначе рост SoS был бы артефактом ренейминга.
 const BANK_PRESETS = [
-  { name: "Сбер", query: "Сбербанк" },
-  { name: "Т-Банк", query: "Т-Банк" },
-  { name: "Альфа", query: "Альфа-Банк" },
-  { name: "ВТБ", query: "ВТБ" },
-  { name: "Газпромбанк", query: "Газпромбанк" },
-  { name: "Россельхозбанк", query: "Россельхозбанк" },
-  { name: "Совкомбанк", query: "Совкомбанк" },
-  { name: "Открытие", query: "банк Открытие" },
-  { name: "Райффайзен", query: "Райффайзенбанк" },
-  { name: "Почта Банк", query: "Почта Банк" },
-  { name: "МКБ", query: "МКБ банк" },
-  { name: "Росбанк", query: "Росбанк" },
-  { name: "Уралсиб", query: "Уралсиб" },
+  { name: "Сбер", queries: ["Сбербанк"] },
+  { name: "Т-Банк", queries: ["Т-Банк", "Тинькофф"] },
+  { name: "Альфа", queries: ["Альфа-Банк"] },
+  { name: "ВТБ", queries: ["ВТБ"] },
+  { name: "Газпромбанк", queries: ["Газпромбанк"] },
+  { name: "Россельхозбанк", queries: ["Россельхозбанк"] },
+  { name: "Совкомбанк", queries: ["Совкомбанк"] },
+  { name: "Открытие", queries: ["банк Открытие"] },
+  { name: "Райффайзен", queries: ["Райффайзенбанк"] },
+  { name: "Почта Банк", queries: ["Почта Банк"] },
+  { name: "МКБ", queries: ["МКБ банк"] },
+  { name: "Росбанк", queries: ["Росбанк"] },
+  { name: "Уралсиб", queries: ["Уралсиб"] },
 ];
-// Топ-5 банков по умолчанию (без ОТП — ОТП приходит из основного поиска).
+// Топ банков по умолчанию (без ОТП — ОТП приходит из основного поиска).
 const DEFAULT_BANKS = ["Сбер", "Т-Банк", "Альфа", "ВТБ"];
 const MONTH_ABBR = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
 
@@ -147,6 +158,16 @@ document.addEventListener("DOMContentLoaded", () => {
   if (dl) BANK_PRESETS.forEach((p) => { const o = document.createElement("option"); o.value = p.name; dl.appendChild(o); });
   const bankForm = $("bankAddForm");
   if (bankForm) bankForm.addEventListener("submit", (e) => { e.preventDefault(); addBankFromInput(); });
+
+  // Стабильное наведение на любом мониторе: при изменении размера окна или
+  // DPR (перенос окна между экранами) пересинхронизируем все canvas-графики.
+  let _rszT = null;
+  window.addEventListener("resize", () => {
+    clearTimeout(_rszT);
+    _rszT = setTimeout(() => {
+      Object.values(charts).forEach((c) => { try { if (c) c.resize(); } catch (e) { /* noop */ } });
+    }, 150);
+  });
 
   // Актуальная ключевая ставка ЦБ РФ — подгружается автоматически (с кэшем на
   // сервере). Если уже есть результат поиска — перерисовываем график ставки.
@@ -272,7 +293,7 @@ function renderBanner() {
 }
 
 function renderAll() {
-  $("statOtpLabel").textContent = "Доля «" + state.otpPhrase + "» от общих";
+  $("statOtpLabel").textContent = "Доля «" + state.otpPhrase + "» от оверолл";
   $("exportBtn").disabled = false;
   recomputeRegions();
   renderKpi();
@@ -483,11 +504,12 @@ function renderKpi() {
   const isFull = h.keys.length === state.fullHist.keys.length;
   const periodLabel = (isFull || !lbl.length) ? "весь период"
     : (lbl[0] + " — " + lbl[lbl.length - 1]);
+  const pill = '<span class="period-pill">за ' + esc(periodLabel) + "</span>";
   $("statMarket").textContent = fmt(t.M);
-  $("statMarketFoot").textContent = "за " + periodLabel;
+  $("statMarketFoot").innerHTML = pill;
   $("statOtpShare").textContent = t.share.toFixed(3).replace(".", ",") + "%";
-  $("statOtpFoot").textContent = "за " + periodLabel;
-  $("regionsPeriodNote").textContent = "за " + periodLabel;
+  $("statOtpFoot").innerHTML = pill;
+  $("regionsPeriodNote").innerHTML = pill;
 
   [["Market", "growthM"], ["Otp", "growthO"]].forEach(([suf, field]) => {
     const el = $("growth" + suf), foot = $("growth" + suf + "Foot");
@@ -496,7 +518,7 @@ function renderKpi() {
       el.textContent = "—"; el.className = "stat-value"; foot.textContent = "недостаточно данных"; return;
     }
     el.textContent = signPct(g); el.className = "stat-value " + (g >= 0 ? "growth-up" : "growth-down");
-    foot.textContent = t.firstLabel + " → " + t.lastLabel;
+    foot.innerHTML = '<span class="period-pill">' + esc(t.firstLabel + " → " + t.lastLabel) + "</span>";
   });
 }
 
@@ -548,8 +570,9 @@ function renderDynamicsChart() {
     data: {
       labels: agg.labels,
       datasets: [
-        { label: "ОТП", data: agg.otp, yAxisID: "yOtp", borderColor: C.otp, backgroundColor: C.otpSoft, fill: true, tension: .35, pointRadius: 0, borderWidth: 2.5 },
-        { label: "Рынок", data: agg.market, yAxisID: "yMarket", borderColor: C.market, backgroundColor: C.marketSoft, fill: false, tension: .35, pointRadius: 0, borderWidth: 2.5 },
+        // monotone-сглаживание: плавные кривые без «звона» между точками.
+        { label: "ОТП", data: agg.otp, yAxisID: "yOtp", borderColor: C.otp, backgroundColor: C.otpSoft, fill: true, tension: .4, cubicInterpolationMode: "monotone", pointRadius: 0, borderWidth: 2.5 },
+        { label: "Рынок", data: agg.market, yAxisID: "yMarket", borderColor: C.market, backgroundColor: C.marketSoft, fill: false, tension: .4, cubicInterpolationMode: "monotone", pointRadius: 0, borderWidth: 2.5 },
       ],
     },
     options: {
@@ -651,7 +674,7 @@ function renderForecastChart() {
       },
       scales: {
         x: { ticks: { maxRotation: 50, minRotation: 45, autoSkip: true, font: { size: 10 } } },
-        y: { grace: "8%", ticks: { callback: (v) => v.toFixed(2).replace(".", ",") + "%" } },
+        y: { grace: "8%", ticks: { callback: fmtPctAxis } },
       },
     },
   });
@@ -721,7 +744,7 @@ function renderOpportunityChart() {
       },
       scales: {
         x: { title: { display: true, text: "Количество запросов оверолл" }, ticks: { callback: shortNum } },
-        y: { title: { display: true, text: "Доля ОТП, %" }, ticks: { callback: (v) => v.toFixed(1).replace(".", ",") + "%" } },
+        y: { title: { display: true, text: "Доля ОТП, %" }, ticks: { callback: fmtPctAxis } },
       },
     },
     plugins: [quadrantPlugin],
@@ -843,12 +866,15 @@ async function onExport() {
   btn.disabled = true; const label = btn.textContent; btn.textContent = "…";
   // Снимок дашборда в текущем состоянии (за анализируемый период): KPI,
   // динамика, регионы с Value Pool, бренды банков, сезонность и интенты.
-  const t = periodTotals();
-  const txt = (id) => $(id).textContent.trim();
+  // Каждая секция собирается независимо (safe): сбой в одной не блокирует
+  // выгрузку остальных — Excel должен скачиваться всегда.
+  const safe = (fn, fallback) => { try { return fn(); } catch (e) { return fallback; } };
+  const txt = (id) => safe(() => $(id).textContent.trim(), "");
+  const t = safe(() => periodTotals(), { M: 0, O: 0, share: 0 });
   const kpi = {
     periodLabel: "за период", market: t.M, otp: t.O, share: t.share,
     range: (state.hist.labels[0] || "") + " — " + (state.hist.labels[state.hist.labels.length - 1] || ""),
-    granularity: $("period").selectedOptions[0].textContent,
+    granularity: safe(() => $("period").selectedOptions[0].textContent, ""),
     growthMarket: txt("growthMarket") + " (" + txt("growthMarketFoot") + ")",
     growthOtp: txt("growthOtp") + " (" + txt("growthOtpFoot") + ")",
     sos: txt("sosValue") + " (" + txt("sosValueFoot") + ")",
@@ -858,12 +884,13 @@ async function onExport() {
     intentLeads: txt("kpiIntent"), intentService: txt("kpiService"),
     intentToxic: txt("kpiChurn"), seasonIdx: txt("kpiSeason"),
   };
-  const sm = seasonalityMatrix("market"), so = seasonalityMatrix("otp");
-  const spAbs = intentSplit().slice(-12);
-  const intents = {
-    labels: state.hist.labels.slice(-12),
-    rows: spAbs.map((t) => [t.commercial, t.service, t.toxic, t.other]),
-  };
+  const sm = safe(() => seasonalityMatrix("market"), { years: [], matrix: [] });
+  const so = safe(() => seasonalityMatrix("otp"), { years: [], matrix: [] });
+  const intents = safe(() => {
+    const spAbs = intentSplit().slice(-12);
+    return { labels: state.hist.labels.slice(-12),
+             rows: spAbs.map((x) => [x.commercial, x.service, x.toxic, x.other]) };
+  }, { labels: [], rows: [] });
   try {
     const resp = await fetch("/api/export", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -871,20 +898,22 @@ async function onExport() {
         phrase: state.marketPhrase, otpPhrase: state.otpPhrase,
         kpi,
         dynamics: state.hist,
-        regions: valuePoolData().rows,
-        // Брендовые запросы банков (как в SoS-блоке): ОТП — реальный ряд,
-        // конкуренты — оценка; ряды выровнены по месяцам dynamics.
-        competitors: (brandSeries() || []).map((r) => ({ brand: r.brand, series: r.series })),
+        regions: safe(() => valuePoolData().rows, []),
+        // Брендовые запросы банков (как в SoS-блоке), реальные ряды из API.
+        competitors: safe(() => (brandSeries() || []).map((r) => ({ brand: r.brand, series: r.series })), []),
         seasonality: { years: sm.years, months: MONTH_ABBR, market: sm.matrix, otp: so.matrix },
         intents,
       }),
     });
-    if (!resp.ok) throw new Error("Не удалось сформировать файл");
+    if (!resp.ok) throw new Error("Не удалось сформировать файл (HTTP " + resp.status + "). Обновите страницу и попробуйте снова.");
     const blob = await resp.blob(), url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url; a.download = "wordstat_" + (state.marketPhrase || "export").replace(/\s+/g, "_") + ".xlsx";
-    document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
-  } catch (err) { showError(err.message); }
+    document.body.appendChild(a); a.click(); a.remove();
+    // Отложенный revoke: Safari может не успеть начать скачивание при
+    // немедленном отзыве blob-URL.
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  } catch (err) { showError("Выгрузка Excel: " + err.message); }
   finally { btn.disabled = false; btn.textContent = label; }
 }
 
@@ -893,33 +922,36 @@ async function onExport() {
 // поиска (state.brandOtp). Пользователь может добавить любой банк — он так же
 // анализируется, и весь блок (SoS, плитки, графики) пересчитывается.
 
-// Имя банка -> {name, query, color}. Известный банк берёт пресет и брендовый
-// цвет; произвольный ввод — сам себе query, цвет по хешу.
+// Имя банка -> {name, queries[], color}. Известный банк берёт пресет (включая
+// суммируемые ряды после ренейминга); произвольный ввод — сам себе query.
 function resolveBank(input) {
   const s = (input || "").trim();
   if (!s) return null;
-  const low = s.toLowerCase().replace(/банк/g, "").replace(/[^а-яёa-z0-9]/gi, "");
+  const norm = (x) => x.toLowerCase().replace(/банк/g, "").replace(/[^а-яёa-z0-9]/gi, "");
+  const low = norm(s);
   for (const p of BANK_PRESETS) {
-    const pl = p.name.toLowerCase().replace(/[^а-яёa-z0-9]/gi, "");
-    const ql = p.query.toLowerCase().replace(/банк/g, "").replace(/[^а-яёa-z0-9]/gi, "");
-    if (low && (low === pl || low === ql || pl.includes(low) || low.includes(ql))) {
-      return { name: p.name, query: p.query, color: brandColor(p.name) };
+    const names = [p.name].concat(p.queries);
+    for (const cand of names) {
+      const cl = norm(cand);
+      if (low && cl && (low === cl || cl.includes(low) || low.includes(cl))) {
+        return { name: p.name, queries: p.queries.slice(), color: brandColor(p.name) };
+      }
     }
   }
-  return { name: s, query: s, color: brandColor(s) };
+  return { name: s, queries: [s], color: brandColor(s) };
 }
 
 function defaultBanks() {
   return DEFAULT_BANKS.map((n) => {
     const p = BANK_PRESETS.find((x) => x.name === n);
-    return { name: n, query: p ? p.query : n, color: brandColor(n) };
+    return { name: n, queries: p ? p.queries.slice() : [n], color: brandColor(n) };
   });
 }
 
 // Запрашивает реальные ряды банков и кэширует по query. Затем перерисовывает
 // блок брендов. queries по умолчанию — текущий список банков.
 function fetchBanks(queries) {
-  const qs = (queries || state.banks.map((b) => b.query))
+  const qs = (queries || state.banks.flatMap((b) => b.queries))
     .filter((q) => !(q in state.bankSeriesFull));
   if (!qs.length) { sliceBankSeries(); renderBrandSection(); return Promise.resolve(); }
   state.banksLoading = true;
@@ -951,12 +983,26 @@ function sliceBankSeries() {
   });
 }
 
+// Сумма нескольких месячных рядов (для брендов после ренейминга:
+// Т-Банк = Т-Банк + Тинькофф). null там, где нет ни одного значения.
+function sumSeries(arrays, n) {
+  const arrs = (arrays || []).filter(Boolean);
+  if (!arrs.length) return new Array(n).fill(null);
+  const out = new Array(n).fill(null);
+  for (let i = 0; i < n; i++) {
+    let acc = null;
+    arrs.forEach((a) => { const v = a[i]; if (v != null) acc = (acc || 0) + v; });
+    out[i] = acc;
+  }
+  return out;
+}
+
 function brandSeries() {
   const otp = state.brandOtp || [];
   if (!otp.some((v) => v != null)) return null;
   const rows = state.banks.map((b) => ({
     brand: b.name, color: b.color, removable: true,
-    series: state.bankSeries[b.query] || otp.map(() => null),
+    series: sumSeries(b.queries.map((q) => state.bankSeries[q]), otp.length),
   }));
   rows.push({ brand: "ОТП", color: C.otp, removable: false, series: otp.slice() });
   return rows;
@@ -972,7 +1018,7 @@ function renderBrandSection() {
   // Пока реальные ряды банков не подгрузились — показываем заглушку вместо
   // вводящего в заблуждение «ОТП = 100% SoS».
   const haveBankData = state.banks.length === 0 ||
-    state.banks.some((b) => (state.bankSeries[b.query] || []).some((v) => v != null));
+    state.banks.some((b) => b.queries.some((q) => (state.bankSeries[q] || []).some((v) => v != null)));
   if (!haveBankData) {
     ["brandTotalVal", "brandGrowthVal", "sosValue", "sosLeader"].forEach((id) => { $(id).textContent = "…"; });
     return;
@@ -1042,10 +1088,18 @@ function renderBrandSection() {
     let r = base; for (const s of steps) if (s <= m + 1e-9) r = s * base; return r;
   };
   const yLo = logBound(minV, false), yHi = logBound(maxV, true);
-  const LOG_TICKS = [];
-  for (let e = Math.floor(Math.log10(yLo)); e <= Math.ceil(Math.log10(yHi)); e++) [1, 2, 5].forEach((m) => {
-    const v = m * Math.pow(10, e); if (v >= yLo - 1 && v <= yHi + 1) LOG_TICKS.push(v);
-  });
+  // Реже метки: только полные декады (1×10ⁿ); если диапазон узкий и декад
+  // мало — добавляем 5×10ⁿ, чтобы ось не осталась пустой.
+  let LOG_TICKS = [];
+  const decades = (steps) => {
+    const out = [];
+    for (let e = Math.floor(Math.log10(yLo)); e <= Math.ceil(Math.log10(yHi)); e++) steps.forEach((m) => {
+      const v = m * Math.pow(10, e); if (v >= yLo - 1 && v <= yHi + 1) out.push(v);
+    });
+    return out;
+  };
+  LOG_TICKS = decades([1]);
+  if (LOG_TICKS.length < 3) LOG_TICKS = decades([1, 5]);
   destroy("brandDemand");
   charts.brandDemand = new Chart($("brandDemandChart"), {
     type: "line",
@@ -1077,7 +1131,7 @@ function renderBrandSection() {
         tooltip: { callbacks: { label: (c) => " SoS: " + c.parsed.y.toFixed(2).replace(".", ",") + "%" } } },
       scales: {
         x: { ticks: { maxRotation: 50, minRotation: 45, autoSkip: true, font: { size: 10 } } },
-        y: { ticks: { callback: (v) => v.toFixed(1).replace(".", ",") + "%" } },
+        y: { ticks: { callback: (v) => fmtDec(v, 1) + "%" } },
       },
     },
   });
@@ -1103,7 +1157,7 @@ function renderBankChips() {
     box.appendChild(chip);
   };
   mk("ОТП", C.otp, false, null);
-  state.banks.forEach((b) => mk(b.name, b.color, true, () => removeBank(b.query)));
+  state.banks.forEach((b) => mk(b.name, b.color, true, () => removeBank(b.name)));
   if (state.banksLoading) {
     const s = document.createElement("span");
     s.className = "bank-loading"; s.textContent = "загрузка…";
@@ -1116,15 +1170,15 @@ function addBankFromInput() {
   const bank = resolveBank(input.value);
   if (!bank) return;
   input.value = "";
-  if (state.banks.some((b) => b.query.toLowerCase() === bank.query.toLowerCase())) return;
+  if (state.banks.some((b) => b.name.toLowerCase() === bank.name.toLowerCase())) return;
   state.banks.push(bank);
-  fetchBanks([bank.query]);   // дозапросим только новый банк; затем пересчёт
+  fetchBanks(bank.queries);   // дозапросим только новый банк; затем пересчет
 }
 
-function removeBank(query) {
-  state.banks = state.banks.filter((b) => b.query !== query);
+function removeBank(name) {
+  state.banks = state.banks.filter((b) => b.name !== name);
   sliceBankSeries();
-  renderBrandSection();       // пересчёт всего блока без новых запросов
+  renderBrandSection();       // пересчет всего блока без новых запросов
 }
 
 // ------------------------------------- качество запросов: интенты, TQI, mobile --
@@ -1183,8 +1237,8 @@ function renderQualityKpis() {
     || seasonalityIndex(state.fullHist.otp, state.fullHist.keys);
   $("kpiSeason").textContent = si ? si.index.toFixed(2).replace(".", ",") + "×" : "—";
   $("kpiSeasonFoot").textContent = si
-    ? "Пиковый месяц («" + si.peak + "») выше среднемесячного объёма запросов ОТП в " + si.index.toFixed(2).replace(".", ",") + " раза - минимум «" + si.low + "»"
-    : "пиковый месяц к среднемесячному объёму запросов ОТП";
+    ? "Пиковый месяц («" + si.peak + "») выше среднемесячного объема запросов ОТП в " + si.index.toFixed(2).replace(".", ",") + " раза · минимум «" + si.low + "»"
+    : "пиковый месяц к среднемесячному объему запросов ОТП";
 }
 
 // Подписи долей прямо на сегментах stacked-бара (без наведения).
@@ -1354,7 +1408,8 @@ function renderKeyRateChart() {
       { label: isOtp ? "Запросы ОТП" : "Запросы рынка", data: aggReq.values, yAxisID: "y", borderColor: reqColor,
         backgroundColor: isOtp ? C.otpSoft : C.marketSoft, fill: true, tension: .35, pointRadius: 0, borderWidth: 2.5 },
       { label: "Ключевая ставка ЦБ, %", data: aggRate.values, yAxisID: "y2", borderColor: "#E8650A",
-        borderDash: [6, 4], backgroundColor: "transparent", stepped: per === "month", pointRadius: 0, borderWidth: 2.2 },
+        borderDash: [6, 4], backgroundColor: "transparent", tension: .35,
+        cubicInterpolationMode: "monotone", pointRadius: 0, borderWidth: 2.2 },
     ] },
     options: {
       responsive: true, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },

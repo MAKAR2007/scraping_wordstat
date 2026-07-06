@@ -78,12 +78,21 @@
             <textarea id="comparePhrases" rows="3" placeholder="Дебетовые карты&#10;Кредитные карты&#10;Расчетный счет"></textarea>
           </div>
           <div class="field">
-            <label for="compareMonths">Период</label>
-            <select id="compareMonths">
-              <option value="12">12 месяцев</option>
-              <option value="24" selected>24 месяца</option>
-              <option value="36">36 месяцев</option>
-              <option value="48">48 месяцев</option>
+            <label for="cmpFrom">Период анализа (дд.мм.гггг)</label>
+            <div class="range-group">
+              <input id="cmpFrom" type="text" inputmode="numeric" autocomplete="off"
+                     placeholder="с начала" title="Начало периода; пусто = с самых ранних данных">
+              <span class="range-dash">—</span>
+              <input id="cmpTo" type="text" inputmode="numeric" autocomplete="off"
+                     placeholder="по сегодня" title="Конец периода; пусто = по сегодняшний день">
+            </div>
+          </div>
+          <div class="field">
+            <label for="cmpGran">Гранулярность</label>
+            <select id="cmpGran">
+              <option value="month" selected>По месяцам</option>
+              <option value="quarter">По кварталам</option>
+              <option value="year">По годам</option>
             </select>
           </div>
           <div class="field">
@@ -95,7 +104,7 @@
         <div id="compareLoader" class="loader hidden"><span class="spinner"></span> Считаю…</div>
         <div id="compareResults" class="hidden">
           <div class="panel-head compare-results-head">
-            <p class="chart-note" id="compareNote"></p>
+            <span></span>
             <button type="button" id="compareExportBtn" class="btn btn--export">⬇ Excel</button>
           </div>
           <div class="chart-box chart-box--tall"><canvas id="compareChart"></canvas></div>
@@ -170,7 +179,7 @@
         <div class="panel-head">
           <div>
             <h2>Карта запросов по субъектам РФ</h2>
-            <p class="chart-note">Интенсивность цвета — объём запросов в регионе</p>
+            <p class="chart-note">Интенсивность цвета — объем запросов в регионе</p>
           </div>
           <div class="toggle" id="mapToggle">
             <button class="toggle-btn active" data-metric="market">Рынок</button>
@@ -182,14 +191,14 @@
       </section>
 
       <section class="panel">
-        <h2>Динамика доли запросов ОТП</h2>
+        <h2>Доля брендовых запросов ОТП: динамика</h2>
         <div class="chart-box"><canvas id="forecastChart"></canvas></div>
       </section>
 
       <section class="panel">
         <div class="panel-head">
           <div>
-            <h2>Динамика запросов</h2>
+            <h2>Динамика запросов: рынок и ОТП</h2>
             <p class="chart-note"><span class="key key--otp">ОТП</span> — левая ось, <span class="key key--market">рынок</span> — правая ось</p>
           </div>
           <select id="dynRegion" class="filter filter--select" title="Регион для динамики"></select>
@@ -200,7 +209,7 @@
       <section class="panel">
         <div class="panel-head">
           <div>
-            <h2>Темп роста · рынок vs ОТП</h2>
+            <h2>Сравнительная динамика роста: рынок и ОТП</h2>
             <p class="chart-note">Индекс роста: 100 = выбранная стартовая точка</p>
           </div>
           <select id="growthStart" class="filter filter--select" title="Стартовая точка (=100)"></select>
@@ -211,8 +220,8 @@
       <section class="panel">
         <div class="panel-head">
           <div>
-            <h2>Матрица возможностей по регионам</h2>
-            <p class="chart-note" id="opportunityNote">Размер точки — объём ОТП · <b>клик по точке исключает регион</b></p>
+            <h2>Матрица возможностей: приоритетные регионы</h2>
+            <p class="chart-note" id="opportunityNote">Размер точки — объем ОТП · <b>клик по точке исключает регион</b></p>
           </div>
         </div>
         <div class="matrix-legend">
@@ -259,7 +268,7 @@
         </section>
         <div class="grid-2">
           <section class="panel">
-            <h2>Брендовые запросы по топ банкам</h2>
+            <h2>Брендовые запросы: конкурентный анализ банков</h2>
             <p class="chart-note">Логарифмическая шкала</p>
             <div class="chart-box"><canvas id="brandDemandChart"></canvas></div>
           </section>
@@ -276,27 +285,27 @@
         <div class="stat-card stat-card--market">
           <span class="stat-label">Доля лидов</span>
           <span id="kpiIntent" class="stat-value">—</span>
-          <span class="stat-foot">«оформить, заказать, условия, кэшбэк» — новые клиенты</span>
+          <span class="stat-foot">«оформить, заказать, открыть, подать заявку, условия, ставка, кэшбэк, отзывы» — новые клиенты</span>
         </div>
         <div class="stat-card stat-card--slate">
           <span class="stat-label">Доля сервисных запросов</span>
           <span id="kpiService" class="stat-value">—</span>
-          <span class="stat-foot">«войти, личный кабинет, приложение» — действующие клиенты</span>
+          <span class="stat-foot">«войти, личный кабинет, приложение, горячая линия, перевод, лимит, реквизиты» — действующие клиенты</span>
         </div>
         <div class="stat-card stat-card--risk">
           <span class="stat-label">Доля токсичных запросов</span>
           <span id="kpiChurn" class="stat-value">—</span>
-          <span class="stat-foot">«закрыть, заблокировали, обман, отзывы» — риск оттока</span>
+          <span class="stat-foot">«закрыть, расторгнуть, заблокировали, жалоба, обман, навязали, вернуть деньги» — риск оттока</span>
         </div>
         <div class="stat-card stat-card--accent">
           <span class="stat-label">Индекс сезонности запросов</span>
           <span id="kpiSeason" class="stat-value">—</span>
-          <span class="stat-foot" id="kpiSeasonFoot">пиковый месяц к среднемесячному объёму запросов ОТП</span>
+          <span class="stat-foot" id="kpiSeasonFoot">пиковый месяц к среднемесячному объему запросов ОТП</span>
         </div>
       </section>
       <div class="grid-2">
         <section class="panel">
-          <h2>Структура запросов ОТП по интентам</h2>
+          <h2>Структура брендовых запросов ОТП по интентам</h2>
           <div class="chart-box"><canvas id="intentChart"></canvas></div>
         </section>
         <section class="panel">
@@ -309,7 +318,7 @@
       <section class="panel">
         <div class="panel-head">
           <div>
-            <h2>Сезонность запросов по месяцам</h2>
+            <h2>Сезонность запросов: помесячный профиль</h2>
             <p class="chart-note">Каждая линия — отдельный год; видно сезонные пики и провалы</p>
           </div>
           <div class="toggle" id="seasonToggle">
@@ -323,7 +332,7 @@
       <section class="panel">
         <div class="panel-head">
           <div>
-            <h2>Количество запросов и ключевая ставка ЦБ РФ</h2>
+            <h2>Запросы и ключевая ставка ЦБ РФ</h2>
             <p class="chart-note"><span class="key key--market" id="keyRateSeriesKey">запросы рынка</span> — левая ось, <span class="key key--rate">ключевая ставка ЦБ РФ</span> — правая ось</p>
           </div>
           <div class="toggle" id="keyRateToggle">
@@ -350,7 +359,7 @@
         <section class="panel">
           <div class="panel-head">
             <div>
-              <h2>Таблица регионов</h2>
+              <h2>Сводная таблица по регионам</h2>
               <p class="chart-note"><b>Индекс</b> — индекс соответствия: 100 = регион ищет ОТП так же активно, как рынок в целом; выше 100 — активнее</p>
             </div>
             <input id="tableFilter" type="text" class="filter" placeholder="Фильтр…">

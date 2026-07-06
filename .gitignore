@@ -15,3 +15,5 @@ venv/
 # сборка десктоп-приложения (PyInstaller)
 build/
 dist/
+usage.db
+usage.db*

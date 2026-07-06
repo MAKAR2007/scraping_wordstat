@@ -35,6 +35,24 @@ _MIN_INTERVAL = 0.35
 _RETRIES = 3
 _last_call = {"t": 0.0}
 
+# Хук учёта вызовов API (для статистики/расходов в админ-панели): вызывается
+# на КАЖДЫЙ реальный HTTP-запрос к Wordstat (включая ретраи — они тоже тратят
+# квоту). Устанавливается из app.py; ошибки хука не роняют запрос.
+_stats_hook = {"fn": None}
+
+
+def set_stats_hook(fn):
+    _stats_hook["fn"] = fn
+
+
+def _count_call(path):
+    fn = _stats_hook["fn"]
+    if fn:
+        try:
+            fn(path)
+        except Exception:
+            pass
+
 
 class YandexError(RuntimeError):
     pass
@@ -81,6 +99,7 @@ class WordstatClient:
                     "Authorization": self._auth_header(),
                 },
             )
+            _count_call(path)
             try:
                 with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
                     _last_call["t"] = time.monotonic()
