@@ -398,7 +398,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   font-size: 13px; font-weight: 600; line-height: 1.45; border: 1px solid transparent;
 }
 .banner b { font-weight: 800; }
-.banner--warn { background: var(--orange-soft); border-color: #ffd2a8; color: #9a4d06; }
+.banner--muted { background: #F1F3F8; border-color: var(--line-2); color: #4a5466; }
 .banner--info { background: var(--brand-soft); border-color: #cfe6ac; color: var(--brand-dark); }
 
 .footer { text-align: center; color: var(--muted); font-size: 12px; padding: 26px; font-weight: 500; }
