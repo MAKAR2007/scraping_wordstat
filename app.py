@@ -95,8 +95,11 @@ def _require_auth():
 # gitignored — переживает обновления кода (git reset --hard не трогает).
 _DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "usage.db")
 _db_lock = threading.Lock()
-# Тариф для оценки расходов: ₽ за 1000 вызовов Wordstat API (настраивается).
-_PRICE_PER_1000 = float(os.environ.get("WORDSTAT_PRICE_RUB_PER_1000", "250"))
+# Тариф для оценки расходов: ₽ за 1000 вызовов Wordstat API. По тарифам
+# Yandex AI Studio (июль 2026) Wordstat API в составе Search API бесплатен —
+# платны только LLM-модели, поэтому дефолт 0. Если Yandex введет цену,
+# задайте WORDSTAT_PRICE_RUB_PER_1000 в .env — админка пересчитает расходы.
+_PRICE_PER_1000 = float(os.environ.get("WORDSTAT_PRICE_RUB_PER_1000", "0"))
 
 
 def _db():
@@ -308,10 +311,10 @@ th{color:#6B7280;font-size:11px;text-transform:uppercase;letter-spacing:.4px}
 .g{color:#5F9A1E;font-weight:700}
 </style></head><body>
 <h1>Админ-панель · Аналитика Wordstat</h1>
-<p class="sub">Статистика использования дашборда · тариф оценки: %(price)s ₽ за 1000 вызовов API (WORDSTAT_PRICE_RUB_PER_1000 в .env)</p>
+<p class="sub">Статистика использования дашборда · тариф: %(tariff_note)s</p>
 <div class="cards">
 <div class="card"><div class="l">Вызовы Wordstat API</div><div class="v">%(api_total)s</div><div class="f">сегодня %(api_today)s · 7 дней %(api_week)s</div></div>
-<div class="card"><div class="l">Расход на API (оценка)</div><div class="v g">%(rub_total)s ₽</div><div class="f">сегодня %(rub_today)s ₽ · 7 дней %(rub_week)s ₽</div></div>
+<div class="card"><div class="l">Расход на API (оценка)</div><div class="v g">%(rub_total)s</div><div class="f">%(rub_foot)s</div></div>
 <div class="card"><div class="l">Визиты</div><div class="v">%(vis_total)s</div><div class="f">сегодня %(vis_today)s (уник. %(uniq_today)s) · 7 дней %(vis_week)s (уник. %(uniq_week)s)</div></div>
 <div class="card"><div class="l">Поиски</div><div class="v">%(src_total)s</div><div class="f">сегодня %(src_today)s · 7 дней %(src_week)s</div></div>
 <div class="card"><div class="l">Выгрузки Excel</div><div class="v">%(exp_total)s</div><div class="f">сегодня %(exp_today)s · 7 дней %(exp_week)s</div></div>
@@ -324,10 +327,18 @@ th{color:#6B7280;font-size:11px;text-transform:uppercase;letter-spacing:.4px}
 <table><tr><th>Когда</th><th>IP</th><th>Событие</th><th>Детали</th></tr>%(recent_rows)s</table>
 <p class="note">Журнал хранится в usage.db рядом с приложением и переживает обновления кода.</p></div>
 </body></html>""" % {
-        "price": ("%g" % _PRICE_PER_1000).replace(".", ","),
+        "tariff_note": (
+            "Wordstat API в Yandex AI Studio сейчас бесплатен — расход 0 ₽ "
+            "(если Yandex введет цену: WORDSTAT_PRICE_RUB_PER_1000 в .env)"
+            if _PRICE_PER_1000 == 0 else
+            ("%g" % _PRICE_PER_1000).replace(".", ",") +
+            " ₽ за 1000 вызовов API (WORDSTAT_PRICE_RUB_PER_1000 в .env)"),
         "api_total": api_total, "api_today": api_today, "api_week": api_week,
-        "rub_total": rub(api_total), "rub_today": rub(api_today),
-        "rub_week": rub(api_week),
+        "rub_total": ("бесплатно" if _PRICE_PER_1000 == 0
+                      else rub(api_total) + " ₽"),
+        "rub_foot": ("тариф AI Studio: 0 ₽ за вызов" if _PRICE_PER_1000 == 0
+                     else "сегодня %s ₽ · 7 дней %s ₽"
+                     % (rub(api_today), rub(api_week))),
         "vis_total": vis_total, "vis_today": vis_today, "vis_week": vis_week,
         "uniq_today": uniq_today, "uniq_week": uniq_week,
         "src_total": src_total, "src_today": src_today, "src_week": src_week,
@@ -395,16 +406,17 @@ def search():
     source = "csv" if (client.demo_mode and dataset.lookup(phrase)) else (
         "api" if not client.demo_mode else "synthetic")
 
-    # Реальный мобильный срез (для графика «Mobile-спрос»): только в рабочем
+    # Реальный мобильный срез (для графика «Mobile-запросы»): только в рабочем
     # режиме и только когда выбраны «Все устройства» (иначе знаменатель не ALL).
+    # Числитель ОТП — тот же брендовый ряд (прямые + косвенные), что и в доле,
+    # иначе мобильный % считался бы от другого множества запросов.
     mobile = None
     if not client.demo_mode and _api_devices(devices) is None:
         try:
             mobile = {
                 "market": client.monthly_history(base, hist["keys"],
                                                  devices=["DEVICE_PHONE"]),
-                "otp": client.monthly_history(otp_name, hist["keys"],
-                                              devices=["DEVICE_PHONE"]),
+                "otp": _otp_series(base, hist["keys"], ["DEVICE_PHONE"], client),
             }
         except YandexError:
             mobile = None
@@ -425,6 +437,8 @@ def search():
         # Мобильный срез рынка и ОТП (только рабочий режим, «Все устройства»).
         "mobile": mobile,
         "dynamics": hist,            # полная месячная история {keys,labels,market,otp}
+        # Нотация брендового подсчета: какие маркеры входят в «запросы к ОТП».
+        "otpNotation": OTP_BRAND_MARKERS,
         "excluded": {
             "federalDistricts": len(index["federal_districts"]),
             "note": "Федеральные округа и зарубежные регионы исключены.",
@@ -702,6 +716,33 @@ def _strip_otp_suffix(phrase):
     return re.sub(r"\s+отп\s*$", "", phrase, flags=re.IGNORECASE).strip() or phrase
 
 
+# Брендовые маркеры ОТП для подсчета доли, включая КОСВЕННЫЕ запросы.
+# Нотация выведена из ручных выгрузок Директа (листы «(бренд)» файлов
+# ВЭД/РКО): 5 маркеров покрывают 99,8% объема брендовых показов.
+# Семантика Wordstat: фраза «X отп» считает ВСЕ запросы, содержащие слова X
+# и «отп» в любых словоформах, любом порядке и с любыми доп. словами —
+# т.е. «отп банк X», «X в отп банке» и т.п. уже входят в первый маркер.
+# Оператор | API не поддерживает (проверено: 400 Invalid query), поэтому
+# варианты суммируются отдельными запросами. Пересечения маркеров (запрос
+# сразу с «отп» и «otp») статистически ничтожны.
+OTP_BRAND_MARKERS = ["отп", "otp", "otpbank", "отпбанк", "опт банк"]
+
+
+def _otp_series(phrase, keys, devices, client):
+    """Месячный ряд брендового спроса ОТП по фразе: прямые + косвенные.
+
+    Сумма Wordstat-рядов «<фраза> <маркер>» по всем брендовым маркерам
+    (кириллица, латиница, слитные написания, частая опечатка «опт банк»).
+    """
+    total = [0] * len(keys)
+    for marker in OTP_BRAND_MARKERS:
+        series = client.monthly_history("%s %s" % (phrase, marker), keys,
+                                        devices=devices)
+        for i, v in enumerate(series):
+            total[i] += int(v or 0)
+    return total
+
+
 def _phrase_history(phrase, devices, client, index):
     """Единый источник данных по фразе.
 
@@ -733,7 +774,8 @@ def _phrase_history(phrase, devices, client, index):
         else:
             dv = _api_devices(devices)
             market = client.monthly_history(phrase, keys, devices=dv)
-            otp = client.monthly_history(otp_phrase, keys, devices=dv)
+            # Брендовый ряд = прямые + косвенные запросы (см. OTP_BRAND_MARKERS).
+            otp = _otp_series(phrase, keys, dv, client)
         key, base, otp_name = phrase, phrase, otp_phrase
 
     hist = {"keys": keys, "labels": labels, "market": market, "otp": otp}

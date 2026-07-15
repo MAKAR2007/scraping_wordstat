@@ -255,6 +255,7 @@ async function onSearch(e) {
     state.knownPhrases = data.knownPhrases || [];
     state.brandOtpFull = data.brandOtp || [];
     state.mobileFull = data.mobile || null;
+    state.otpNotation = data.otpNotation || [];
     state.dynRegion = "ALL";
     if (!state.banks.length) state.banks = defaultBanks();
     excluded.clear();
@@ -293,7 +294,17 @@ function renderBanner() {
 }
 
 function renderAll() {
-  $("statOtpLabel").textContent = "Доля «" + state.otpPhrase + "» от оверолл";
+  $("statOtpLabel").textContent = "Доля брендовых запросов ОТП от оверолл";
+  // Нотация брендового подсчета (прямые + косвенные) — подсказка на карточке.
+  const markers = state.otpNotation || [];
+  if (markers.length) {
+    $("statOtpLabel").closest(".stat-card").title =
+      "Запросом к ОТП считается «" + state.marketPhrase + "» + любой из маркеров: " +
+      markers.map((m) => "«" + m + "»").join(", ") +
+      " (все словоформы, любой порядок слов, любые доп. слова). " +
+      "Покрывает прямые и косвенные брендовые запросы: латиницу, слитные " +
+      "написания и опечатку «опт банк».";
+  }
   $("exportBtn").disabled = false;
   recomputeRegions();
   renderKpi();
