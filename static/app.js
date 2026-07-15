@@ -256,6 +256,7 @@ async function onSearch(e) {
     state.brandOtpFull = data.brandOtp || [];
     state.mobileFull = data.mobile || null;
     state.otpNotation = data.otpNotation || [];
+    state.otpPool = data.otpPool || [];
     state.dynRegion = "ALL";
     if (!state.banks.length) state.banks = defaultBanks();
     excluded.clear();
@@ -306,13 +307,26 @@ function renderAll() {
   $("statOtpLabel").textContent = "Доля брендовых запросов ОТП от оверолл";
   // Нотация брендового подсчета (прямые + косвенные) — подсказка на карточке.
   const markers = state.otpNotation || [];
+  const pool = state.otpPool || [];
   if (markers.length) {
-    $("statOtpLabel").closest(".stat-card").title =
-      "Запросом к ОТП считается «" + state.marketPhrase + "» + любой из маркеров: " +
-      markers.map((m) => "«" + m + "»").join(", ") +
-      " (все словоформы, любой порядок слов, любые доп. слова). " +
-      "Покрывает прямые и косвенные брендовые запросы: латиницу, слитные " +
-      "написания и опечатку «опт банк».";
+    const quote = (arr) => arr.map((m) => "«" + m + "»").join(", ");
+    let note;
+    if (pool.length) {
+      note = "Запросом к ОТП считается запрос с брендом «отп» по любой " +
+        "формулировке продукта: " + quote(pool) +
+        " (все словоформы, любой порядок слов, любые доп. слова), " +
+        "а также «" + state.marketPhrase + "» с маркерами " +
+        quote(markers.slice(1)) +
+        " — латиница, слитные написания и опечатка «опт банк». " +
+        "Пул формулировок составлен по ручным выгрузкам Яндекс Директа.";
+    } else {
+      note = "Запросом к ОТП считается «" + state.marketPhrase +
+        "» + любой из маркеров: " + quote(markers) +
+        " (все словоформы, любой порядок слов, любые доп. слова). " +
+        "Покрывает прямые и косвенные брендовые запросы: латиницу, слитные " +
+        "написания и опечатку «опт банк».";
+    }
+    $("statOtpLabel").closest(".stat-card").title = note;
   }
   $("exportBtn").disabled = false;
   recomputeRegions();
