@@ -108,6 +108,10 @@ class WordstatClient:
                 _last_call["t"] = time.monotonic()
                 detail = exc.read().decode("utf-8", "replace")
                 last_err = YandexError("Ошибка API %s: %s" % (exc.code, detail))
+                # Часовая квота (100 запросов/час) — ретраи бессмысленны и
+                # только сжигают квоту: падаем сразу.
+                if exc.code == 429 and "quota" in detail.lower():
+                    raise last_err
                 # 403/429/5xx при бурсте — транзиентные, пробуем ещё раз.
                 if exc.code in (403, 429, 500, 502, 503, 504) and attempt < _RETRIES:
                     time.sleep(1.0 + attempt)
