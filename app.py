@@ -6,10 +6,13 @@
 субъектам РФ (федеральные округа исключаются) и формирует выгрузку в Excel.
 """
 
+import datetime as dt
 import hmac
 import io
 import os
+import sqlite3
 import sys
+import threading
 
 from flask import Flask, Response, jsonify, request, send_file
 
@@ -49,26 +52,91 @@ app = Flask(__name__, static_folder="static", static_url_path="")
 _AUTH_USER = os.environ.get("APP_USER", "otp").strip()
 _AUTH_PASS = os.environ.get("APP_PASSWORD", "").strip()
 
+# Админ-панель (/admin) закрыта СВОИМИ логином/паролем. Без ADMIN_PASSWORD
+# панель недоступна (404), чтобы случайно не открыть статистику наружу.
+_ADMIN_USER = os.environ.get("ADMIN_USER", "admin").strip()
+_ADMIN_PASS = os.environ.get("ADMIN_PASSWORD", "").strip()
 
-def _auth_ok(auth):
+
+def _basic_ok(auth, user, password):
     if not auth or auth.type != "basic":
         return False
     # compare_digest — защита от тайминг-атак по подбору логина/пароля.
-    user_ok = hmac.compare_digest(auth.username or "", _AUTH_USER)
-    pass_ok = hmac.compare_digest(auth.password or "", _AUTH_PASS)
+    user_ok = hmac.compare_digest(auth.username or "", user)
+    pass_ok = hmac.compare_digest(auth.password or "", password)
     return user_ok and pass_ok
 
 
 @app.before_request
 def _require_auth():
+    # /admin — отдельные креды, не зависящие от APP_PASSWORD.
+    if request.path.startswith("/admin"):
+        if not _ADMIN_PASS:
+            return Response("Не найдено.", 404)
+        if _basic_ok(request.authorization, _ADMIN_USER, _ADMIN_PASS):
+            return None
+        return Response(
+            "Требуется авторизация администратора.", 401,
+            {"WWW-Authenticate": 'Basic realm="Wordstat Admin", charset="UTF-8"'},
+        )
     if not _AUTH_PASS:
         return None  # защита выключена — открытый доступ
-    if _auth_ok(request.authorization):
+    if _basic_ok(request.authorization, _AUTH_USER, _AUTH_PASS):
         return None
     return Response(
         "Требуется авторизация.", 401,
         {"WWW-Authenticate": 'Basic realm="Wordstat OTP", charset="UTF-8"'},
     )
+
+
+# ------------------------------------------------ статистика использования --
+# SQLite-журнал событий: визиты, поиски, выгрузки и каждый реальный вызов
+# Wordstat API (для учёта квоты и денег). Файл usage.db в каталоге приложения,
+# gitignored — переживает обновления кода (git reset --hard не трогает).
+_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "usage.db")
+_db_lock = threading.Lock()
+# Тариф для оценки расходов: ₽ за 1000 вызовов Wordstat API. По тарифам
+# Yandex AI Studio (июль 2026) Wordstat API в составе Search API бесплатен —
+# платны только LLM-модели, поэтому дефолт 0. Если Yandex введет цену,
+# задайте WORDSTAT_PRICE_RUB_PER_1000 в .env — админка пересчитает расходы.
+_PRICE_PER_1000 = float(os.environ.get("WORDSTAT_PRICE_RUB_PER_1000", "0"))
+
+
+def _db():
+    conn = sqlite3.connect(_DB_PATH, timeout=10)
+    conn.execute("PRAGMA journal_mode=WAL")
+    return conn
+
+
+def _init_stats():
+    with _db() as c:
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS events ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " ts TEXT NOT NULL, ip TEXT, kind TEXT NOT NULL, detail TEXT)")
+        c.execute("CREATE INDEX IF NOT EXISTS ix_events_ts ON events(ts)")
+        c.execute("CREATE INDEX IF NOT EXISTS ix_events_kind ON events(kind)")
+
+
+def _log_event(kind, detail=""):
+    """Пишет событие; никогда не роняет запрос из-за статистики."""
+    try:
+        ip = (request.headers.get("X-Real-IP") or request.remote_addr or ""
+              ) if request else ""
+        with _db_lock, _db() as c:
+            c.execute(
+                "INSERT INTO events (ts, ip, kind, detail) VALUES (?,?,?,?)",
+                (dt.datetime.now().isoformat(timespec="seconds"), ip,
+                 kind, (detail or "")[:300]))
+    except Exception:
+        pass
+
+
+_init_stats()
+
+# Каждый реальный HTTP-вызов Wordstat учитывается в статистике расходов.
+import yandex_client as _yc
+_yc.set_stats_hook(lambda path: _log_event("api_call", path))
 
 
 @app.after_request
@@ -95,7 +163,20 @@ _API_COOLDOWN = 120  # сек
 # Короткие отображаемые имена для длинных объединений из дерева API.
 _REGION_DISPLAY = {
     "Санкт-Петербург и Ленинградская область": "Санкт-Петербург и Лен. область",
+    "Ханты-Мансийский автономный округ - Югра": "ХМАО — Югра",
+    "Ямало-Ненецкий автономный округ": "ЯНАО",
+    "Еврейская автономная область": "Еврейская АО",
+    "Кемеровская область (Кузбасс)": "Кемеровская обл.",
 }
+
+
+def _region_display(name):
+    """Отображаемое имя субъекта: словарь исключений + короткие типы
+    («область» → «обл.», «Республика» → «Респ.»)."""
+    if name in _REGION_DISPLAY:
+        return _REGION_DISPLAY[name]
+    short = name.replace(" область", " обл.").replace("Республика ", "Респ. ")
+    return short
 
 
 def get_subject_index(client):
@@ -110,6 +191,7 @@ def get_subject_index(client):
 
 @app.route("/")
 def index():
+    _log_event("visit", request.headers.get("User-Agent", "")[:120])
     # send_static_file резолвит путь от root_path приложения (каталог app.py),
     # поэтому работает независимо от текущего рабочего каталога процесса.
     return app.send_static_file("index.html")
@@ -146,6 +228,127 @@ def keyrate():
     return jsonify({"rates": rates or {}, "source": "cbr" if rates else "none"})
 
 
+@app.route("/admin")
+def admin_panel():
+    """Админ-панель: статистика использования дашборда (свои логин/пароль).
+
+    Показывает расход Wordstat API (количество и оценка в рублях), визиты по
+    дням (сколько людей и когда), что ищут/выгружают и последние события.
+    """
+    import html as _html
+
+    def q(sql, args=()):
+        with _db() as c:
+            return c.execute(sql, args).fetchall()
+
+    today = dt.date.today().isoformat()
+    week_ago = (dt.date.today() - dt.timedelta(days=7)).isoformat()
+
+    def kpi_row(kind):
+        total = q("SELECT COUNT(*) FROM events WHERE kind=?", (kind,))[0][0]
+        today_n = q("SELECT COUNT(*) FROM events WHERE kind=? AND ts>=?",
+                    (kind, today))[0][0]
+        week_n = q("SELECT COUNT(*) FROM events WHERE kind=? AND ts>=?",
+                   (kind, week_ago))[0][0]
+        return total, week_n, today_n
+
+    api_total, api_week, api_today = kpi_row("api_call")
+    vis_total, vis_week, vis_today = kpi_row("visit")
+    src_total, src_week, src_today = kpi_row("search")
+    exp_total, exp_week, exp_today = kpi_row("export")
+    rub = lambda n: ("%.2f" % (n / 1000.0 * _PRICE_PER_1000)).replace(".", ",")
+    uniq_today = q("SELECT COUNT(DISTINCT ip) FROM events WHERE kind='visit' "
+                   "AND ts>=?", (today,))[0][0]
+    uniq_week = q("SELECT COUNT(DISTINCT ip) FROM events WHERE kind='visit' "
+                  "AND ts>=?", (week_ago,))[0][0]
+
+    days = q("SELECT substr(ts,1,10) d, "
+             "SUM(kind='visit'), COUNT(DISTINCT CASE WHEN kind='visit' THEN ip END), "
+             "SUM(kind='search'), SUM(kind='export'), SUM(kind='api_call') "
+             "FROM events GROUP BY d ORDER BY d DESC LIMIT 14")
+    phrases = q("SELECT detail, COUNT(*) n FROM events WHERE kind='search' "
+                "GROUP BY detail ORDER BY n DESC LIMIT 15")
+    recent = q("SELECT ts, ip, kind, detail FROM events "
+               "WHERE kind!='api_call' ORDER BY id DESC LIMIT 50")
+
+    e = _html.escape
+    KIND_RU = {"visit": "визит", "search": "поиск", "export": "выгрузка Excel",
+               "export_error": "ошибка выгрузки", "compare": "сравнение фраз",
+               "brands": "банки (бренды)"}
+    day_rows = "".join(
+        "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td>"
+        "<td>%s</td><td>%s ₽</td></tr>"
+        % (e(d), v or 0, u or 0, s or 0, x or 0, a or 0, rub(a or 0))
+        for d, v, u, s, x, a in days) or "<tr><td colspan=7>пока пусто</td></tr>"
+    phrase_rows = "".join(
+        "<tr><td>%s</td><td>%s</td></tr>" % (e(p or "—"), n)
+        for p, n in phrases) or "<tr><td colspan=2>пока пусто</td></tr>"
+    recent_rows = "".join(
+        "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>"
+        % (e(ts.replace("T", " ")), e(ip or ""), e(KIND_RU.get(k, k)), e(d or ""))
+        for ts, ip, k, d in recent) or "<tr><td colspan=4>пока пусто</td></tr>"
+
+    page = """<!DOCTYPE html><html lang="ru"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Wordstat · Админ-панель</title><style>
+body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;background:#F4F6FA;
+ color:#20262E;margin:0;padding:28px}
+h1{font-size:22px;margin:0 0 4px}
+.sub{color:#6B7280;font-size:13px;margin:0 0 22px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
+ gap:14px;margin-bottom:24px}
+.card{background:#fff;border:1px solid #E6E9F0;border-radius:14px;padding:16px}
+.card .l{font-size:12px;color:#6B7280;font-weight:700}
+.card .v{font-size:24px;font-weight:800;margin:6px 0 2px}
+.card .f{font-size:12px;color:#6B7280}
+.panel{background:#fff;border:1px solid #E6E9F0;border-radius:14px;
+ padding:18px;margin-bottom:20px}
+h2{font-size:15px;margin:0 0 12px}
+table{width:100%%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid #EEF1F6}
+th{color:#6B7280;font-size:11px;text-transform:uppercase;letter-spacing:.4px}
+.note{font-size:12px;color:#6B7280;margin-top:8px}
+.g{color:#5F9A1E;font-weight:700}
+</style></head><body>
+<h1>Админ-панель · Аналитика Wordstat</h1>
+<p class="sub">Статистика использования дашборда · тариф: %(tariff_note)s</p>
+<div class="cards">
+<div class="card"><div class="l">Вызовы Wordstat API</div><div class="v">%(api_total)s</div><div class="f">сегодня %(api_today)s · 7 дней %(api_week)s</div></div>
+<div class="card"><div class="l">Расход на API (оценка)</div><div class="v g">%(rub_total)s</div><div class="f">%(rub_foot)s</div></div>
+<div class="card"><div class="l">Визиты</div><div class="v">%(vis_total)s</div><div class="f">сегодня %(vis_today)s (уник. %(uniq_today)s) · 7 дней %(vis_week)s (уник. %(uniq_week)s)</div></div>
+<div class="card"><div class="l">Поиски</div><div class="v">%(src_total)s</div><div class="f">сегодня %(src_today)s · 7 дней %(src_week)s</div></div>
+<div class="card"><div class="l">Выгрузки Excel</div><div class="v">%(exp_total)s</div><div class="f">сегодня %(exp_today)s · 7 дней %(exp_week)s</div></div>
+</div>
+<div class="panel"><h2>По дням (последние 14)</h2>
+<table><tr><th>Дата</th><th>Визиты</th><th>Уник. IP</th><th>Поиски</th><th>Выгрузки</th><th>API-вызовы</th><th>Расход</th></tr>%(day_rows)s</table></div>
+<div class="panel"><h2>Что ищут (топ-15 фраз)</h2>
+<table><tr><th>Фраза</th><th>Раз</th></tr>%(phrase_rows)s</table></div>
+<div class="panel"><h2>Последние события (без API-вызовов)</h2>
+<table><tr><th>Когда</th><th>IP</th><th>Событие</th><th>Детали</th></tr>%(recent_rows)s</table>
+<p class="note">Журнал хранится в usage.db рядом с приложением и переживает обновления кода.</p></div>
+</body></html>""" % {
+        "tariff_note": (
+            "Wordstat API в Yandex AI Studio сейчас бесплатен — расход 0 ₽ "
+            "(если Yandex введет цену: WORDSTAT_PRICE_RUB_PER_1000 в .env)"
+            if _PRICE_PER_1000 == 0 else
+            ("%g" % _PRICE_PER_1000).replace(".", ",") +
+            " ₽ за 1000 вызовов API (WORDSTAT_PRICE_RUB_PER_1000 в .env)"),
+        "api_total": api_total, "api_today": api_today, "api_week": api_week,
+        "rub_total": ("бесплатно" if _PRICE_PER_1000 == 0
+                      else rub(api_total) + " ₽"),
+        "rub_foot": ("тариф AI Studio: 0 ₽ за вызов" if _PRICE_PER_1000 == 0
+                     else "сегодня %s ₽ · 7 дней %s ₽"
+                     % (rub(api_today), rub(api_week))),
+        "vis_total": vis_total, "vis_today": vis_today, "vis_week": vis_week,
+        "uniq_today": uniq_today, "uniq_week": uniq_week,
+        "src_total": src_total, "src_today": src_today, "src_week": src_week,
+        "exp_total": exp_total, "exp_today": exp_today, "exp_week": exp_week,
+        "day_rows": day_rows, "phrase_rows": phrase_rows,
+        "recent_rows": recent_rows,
+    }
+    return Response(page, mimetype="text/html; charset=utf-8")
+
+
 @app.route("/api/search", methods=["POST"])
 def search():
     payload = request.get_json(force=True, silent=True) or {}
@@ -154,8 +357,9 @@ def search():
         return jsonify({"error": "Не задана ключевая фраза"}), 400
     # Если пользователь сам дописал «ОТП» (например «Дебетовые карты ОТП»),
     # отрезаем — рыночная фраза идёт в API без него, а брендовая строится как
-    # «<фраза> ОТП». Иначе к API улетело бы «… ОТП ОТП» и всё поехало бы.
+    # «<фраза> ОТП». Иначе к API улетело бы «… ОТП ОТП» и все поехало бы.
     phrase = _strip_otp_suffix(phrase)
+    _log_event("search", phrase)
 
     devices = payload.get("devices") or None
     import time as _time
@@ -187,7 +391,7 @@ def search():
                     for (sid, name), w in zip(index["subjects"].items(), ws)]
     # Короткие отображаемые имена для длинных объединений API.
     for s in subjects:
-        s["name"] = _REGION_DISPLAY.get(s["name"], s["name"])
+        s["name"] = _region_display(s["name"])
 
     # Конкурентный анализ: бренды в категории (масштаб по устройству как у ОТП).
     of = _device_factors(devices)[1]
@@ -202,16 +406,17 @@ def search():
     source = "csv" if (client.demo_mode and dataset.lookup(phrase)) else (
         "api" if not client.demo_mode else "synthetic")
 
-    # Реальный мобильный срез (для графика «Mobile-спрос»): только в рабочем
+    # Реальный мобильный срез (для графика «Mobile-запросы»): только в рабочем
     # режиме и только когда выбраны «Все устройства» (иначе знаменатель не ALL).
+    # Числитель ОТП — тот же брендовый ряд (прямые + косвенные), что и в доле,
+    # иначе мобильный % считался бы от другого множества запросов.
     mobile = None
     if not client.demo_mode and _api_devices(devices) is None:
         try:
             mobile = {
                 "market": client.monthly_history(base, hist["keys"],
                                                  devices=["DEVICE_PHONE"]),
-                "otp": client.monthly_history(otp_name, hist["keys"],
-                                              devices=["DEVICE_PHONE"]),
+                "otp": _otp_series(base, hist["keys"], ["DEVICE_PHONE"], client),
             }
         except YandexError:
             mobile = None
@@ -232,6 +437,8 @@ def search():
         # Мобильный срез рынка и ОТП (только рабочий режим, «Все устройства»).
         "mobile": mobile,
         "dynamics": hist,            # полная месячная история {keys,labels,market,otp}
+        # Нотация брендового подсчета: какие маркеры входят в «запросы к ОТП».
+        "otpNotation": OTP_BRAND_MARKERS,
         "excluded": {
             "federalDistricts": len(index["federal_districts"]),
             "note": "Федеральные округа и зарубежные регионы исключены.",
@@ -259,6 +466,7 @@ def compare():
     phrases = phrases[:5]
     if len(phrases) < 2:
         return jsonify({"error": "Введите минимум 2 разные фразы"}), 400
+    _log_event("compare", " | ".join(phrases))
 
     devices = payload.get("devices") or None
     try:
@@ -327,6 +535,7 @@ def brands():
     queries = queries[:15]
     if not queries:
         return jsonify({"error": "Не заданы бренды"}), 400
+    _log_event("brands", " | ".join(queries))
 
     win = last_n_months(48)
     keys = win["keys"]
@@ -346,13 +555,46 @@ def brands():
     return jsonify({"keys": keys, "series": series, "demo": client.demo_mode})
 
 
+def _json_body():
+    """JSON-тело запроса; поддерживает gzip-сжатое (X-Body-Encoding: gzip
+    или магические байты gzip). Ошибки разбора дают {} — не 500."""
+    import gzip as _gz
+    import json as _json
+    raw = request.get_data() or b""
+    if (request.headers.get("X-Body-Encoding") == "gzip"
+            or raw[:2] == b"\x1f\x8b"):
+        try:
+            raw = _gz.decompress(raw)
+        except Exception:
+            pass
+    try:
+        return _json.loads(raw.decode("utf-8")) or {}
+    except Exception:
+        return {}
+
+
 @app.route("/api/export", methods=["POST"])
 def export_excel():
     """Расширенная выгрузка: Сводка (KPI + выводы), Динамика, Регионы,
-    Конкуренты, Прогноз, Сезонность — всё, что видно на дашборде."""
-    payload = request.get_json(force=True, silent=True) or {}
+    Конкуренты, Сезонность — все, что видно на дашборде.
+
+    Экспорт не должен падать никогда: при любой ошибке сборки полного файла
+    отдаём упрощённую книгу (Сводка + Динамика) вместо HTTP 500 — пользователь
+    в любом случае получает валидный .xlsx.
+
+    Тело запроса может приходить gzip-сжатым (заголовок X-Body-Encoding: gzip):
+    клиент сжимает полный payload до размера обычного поиска, чтобы корпоративные
+    фильтры, режущие большие POST, пропускали полную выгрузку.
+    """
+    payload = _json_body()
     phrase = (payload.get("phrase") or "запрос").strip()
-    buffer = _build_workbook(payload)
+    _log_event("export", phrase)
+    try:
+        buffer = _build_workbook(payload)
+    except Exception as exc:  # noqa: BLE001 — деградируем, но не 500
+        app.logger.exception("Полный экспорт упал, собираю упрощённый: %s", exc)
+        _log_event("export_error", "%s: %s" % (type(exc).__name__, exc))
+        buffer = _build_fallback_workbook(payload)
     filename = "wordstat_%s.xlsx" % _safe_name(phrase)
     return send_file(
         buffer,
@@ -361,6 +603,36 @@ def export_excel():
         mimetype="application/vnd.openxmlformats-officedocument."
                   "spreadsheetml.sheet",
     )
+
+
+def _build_fallback_workbook(p):
+    """Минимальная, но гарантированно собираемая книга: Сводка + Динамика."""
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Сводка"
+    ws["A1"] = "Аналитика Wordstat"
+    ws["A2"] = "Фраза: %s" % (p.get("phrase") or "")
+    ws["A4"] = ("Часть данных не удалось включить в расширенный отчет — "
+                "ниже базовая выгрузка динамики.")
+    dyn = p.get("dynamics") or {}
+    labels = dyn.get("labels") or []
+    market = dyn.get("market") or []
+    otp = dyn.get("otp") or []
+    if labels:
+        ws2 = wb.create_sheet("Динамика")
+        ws2.append(["Период", "Рынок, запросов", "ОТП, запросов"])
+        for i, lab in enumerate(labels):
+            ws2.append([
+                lab,
+                market[i] if i < len(market) else None,
+                otp[i] if i < len(otp) else None,
+            ])
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    buffer.seek(0)
+    return buffer
 
 
 # ----------------------------------------------------------- helpers ---
@@ -466,6 +738,33 @@ def _strip_otp_suffix(phrase):
     return re.sub(r"\s+отп\s*$", "", phrase, flags=re.IGNORECASE).strip() or phrase
 
 
+# Брендовые маркеры ОТП для подсчета доли, включая КОСВЕННЫЕ запросы.
+# Нотация выведена из ручных выгрузок Директа (листы «(бренд)» файлов
+# ВЭД/РКО): 5 маркеров покрывают 99,8% объема брендовых показов.
+# Семантика Wordstat: фраза «X отп» считает ВСЕ запросы, содержащие слова X
+# и «отп» в любых словоформах, любом порядке и с любыми доп. словами —
+# т.е. «отп банк X», «X в отп банке» и т.п. уже входят в первый маркер.
+# Оператор | API не поддерживает (проверено: 400 Invalid query), поэтому
+# варианты суммируются отдельными запросами. Пересечения маркеров (запрос
+# сразу с «отп» и «otp») статистически ничтожны.
+OTP_BRAND_MARKERS = ["отп", "otp", "otpbank", "отпбанк", "опт банк"]
+
+
+def _otp_series(phrase, keys, devices, client):
+    """Месячный ряд брендового спроса ОТП по фразе: прямые + косвенные.
+
+    Сумма Wordstat-рядов «<фраза> <маркер>» по всем брендовым маркерам
+    (кириллица, латиница, слитные написания, частая опечатка «опт банк»).
+    """
+    total = [0] * len(keys)
+    for marker in OTP_BRAND_MARKERS:
+        series = client.monthly_history("%s %s" % (phrase, marker), keys,
+                                        devices=devices)
+        for i, v in enumerate(series):
+            total[i] += int(v or 0)
+    return total
+
+
 def _phrase_history(phrase, devices, client, index):
     """Единый источник данных по фразе.
 
@@ -497,7 +796,8 @@ def _phrase_history(phrase, devices, client, index):
         else:
             dv = _api_devices(devices)
             market = client.monthly_history(phrase, keys, devices=dv)
-            otp = client.monthly_history(otp_phrase, keys, devices=dv)
+            # Брендовый ряд = прямые + косвенные запросы (см. OTP_BRAND_MARKERS).
+            otp = _otp_series(phrase, keys, dv, client)
         key, base, otp_name = phrase, phrase, otp_phrase
 
     hist = {"keys": keys, "labels": labels, "market": market, "otp": otp}

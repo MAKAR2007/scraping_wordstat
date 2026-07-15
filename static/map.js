@@ -1,8 +1,8 @@
 // Картограмма (choropleth) субъектов РФ — самодостаточный модуль.
 // Рисует собственный SVG с проекцией Альберса (без сторонних библиотек и
-// тайлов), раскрашивает регионы по объёму запросов текущей фразы.
+// тайлов), раскрашивает регионы по объему запросов текущей фразы.
 // Данные приходят из app.js через window.WordstatMap.update(regions).
-// Каждый feature несёт список id субъектов Wordstat (properties.ids) — у
+// Каждый feature несет список id субъектов Wordstat (properties.ids) — у
 // «Москва и область» / «СПб и ЛО» он общий на два контура, у Крыма —
 // суммируется по городам.
 (function () {
@@ -110,7 +110,7 @@
     host.appendChild(tip);
   }
 
-  // Сумма метрики по списку id субъектов (учёт «Москва и область» и Крыма).
+  // Сумма метрики по списку id субъектов (учет «Москва и область» и Крыма).
   function valueOf(f) {
     let v = 0, has = false;
     f.ids.forEach((id) => { const r = lastRegions[id]; if (r) { v += r[metric] || 0; has = true; } });
@@ -120,9 +120,18 @@
     let s = 0; Object.values(lastRegions).forEach((r) => s += (r[metric] || 0)); return s;
   }
 
-  // Палитра: светло-зелёный -> брендовый -> тёмный (последовательная).
-  const STOPS = [[239, 246, 226], [122, 184, 41], [47, 82, 18]];
+  // Палитры (последовательные): рынок — зеленая (брендовый салатовый),
+  // ОТП — фиолетовая (брендовый фиолетовый).
+  const PALETTES = {
+    market: [[239, 246, 226], [122, 184, 41], [47, 82, 18]],
+    otp: [[236, 232, 254], [108, 76, 241], [43, 26, 110]],
+  };
+  const LEGEND_GRADIENT = {
+    market: "linear-gradient(90deg,#EFF6E2 0%,#7AB829 50%,#2F5212 100%)",
+    otp: "linear-gradient(90deg,#ECE8FE 0%,#6C4CF1 50%,#2B1A6E 100%)",
+  };
   function color(t) {
+    const STOPS = PALETTES[metric] || PALETTES.market;
     t = Math.max(0, Math.min(1, t));
     const seg = t < 0.5 ? 0 : 1, lt = t < 0.5 ? t / 0.5 : (t - 0.5) / 0.5;
     const a = STOPS[seg], b = STOPS[seg + 1];
@@ -149,7 +158,7 @@
     const lbl = metric === "otp" ? "запросов ОТП" : "запросов рынка";
     box.innerHTML =
       '<span class="map-legend-cap">меньше</span>' +
-      '<span class="map-legend-bar"></span>' +
+      '<span class="map-legend-bar" style="background:' + (LEGEND_GRADIENT[metric] || LEGEND_GRADIENT.market) + '"></span>' +
       '<span class="map-legend-cap">больше · до ' + fmt(max) + " " + lbl + "</span>";
   }
 
