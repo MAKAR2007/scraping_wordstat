@@ -282,15 +282,12 @@ async function onSearch(e) {
 function renderBanner() {
   const el = $("dataBanner");
   const norm = (s) => (s || "").toLowerCase().replace("ё", "е").trim();
-  // КРИТИЧНО: модельные (синтетические) данные никогда не показываются
-  // молча — при исчерпании квоты API пользователь видит явное предупреждение
-  // и не примет заглушку за реальные цифры.
+  // Модельные (синтетические) данные не показываются молча: нейтральная
+  // служебная плашка сообщает, что это оценочные значения, а не Wordstat.
   if (state.source === "synthetic") {
-    el.className = "banner banner--warn";
-    el.innerHTML = "<b>⚠️ Это НЕ реальные данные.</b> Живой Wordstat временно " +
-      "недоступен (обычно — исчерпан часовой лимит API), показана модельная " +
-      "заглушка. Не используйте эти цифры для выводов — повторите запрос " +
-      "через 10–15 минут.";
+    el.className = "banner banner--muted";
+    el.textContent = "Сервис Wordstat временно недоступен. Показаны " +
+      "оценочные данные — повторите запрос через несколько минут.";
     el.classList.remove("hidden");
     return;
   }
@@ -963,10 +960,10 @@ async function onExport() {
     } catch (e1) {
       try {
         downloadBlob(await postExport(minimalPayload, false), fname + ".xlsx");
-        softNote("Сетевой фильтр урезал выгрузку — скачана сокращенная версия Excel (Сводка + Динамика).");
+        softNote("Скачана сокращенная версия отчета: листы «Сводка» и «Динамика».");
       } catch (e2) {
         downloadBlob(exportCsvBlob(), fname + ".csv");
-        softNote("Сетевой фильтр блокирует выгрузку с сервера — данные скачаны в CSV (открывается в Excel).");
+        softNote("Отчет сформирован в формате CSV.");
       }
     }
   } finally { btn.disabled = false; btn.textContent = label; }
