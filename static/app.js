@@ -902,30 +902,90 @@ async function onExport() {
     return { labels: state.hist.labels.slice(-12),
              rows: spAbs.map((x) => [x.commercial, x.service, x.toxic, x.other]) };
   }, { labels: [], rows: [] });
+  const fullPayload = {
+    phrase: state.marketPhrase, otpPhrase: state.otpPhrase,
+    kpi,
+    dynamics: state.hist,
+    regions: safe(() => valuePoolData().rows, []),
+    // Брендовые запросы банков (как в SoS-блоке), реальные ряды из API.
+    competitors: safe(() => (brandSeries() || []).map((r) => ({ brand: r.brand, series: r.series })), []),
+    seasonality: { years: sm.years, months: MONTH_ABBR, market: sm.matrix, otp: so.matrix },
+    intents,
+  };
+  // Урезанный payload на случай сетевых фильтров, режущих большие POST
+  // (корпоративные прокси/СБ): размер сопоставим с обычным поиском.
+  const minimalPayload = {
+    phrase: state.marketPhrase, otpPhrase: state.otpPhrase,
+    kpi, dynamics: state.hist,
+  };
+  const fname = "wordstat_" + (state.marketPhrase || "export").replace(/\s+/g, "_");
+
+  // Трехступенчатый фолбэк: полный Excel → сокращенный Excel → CSV,
+  // собранный прямо в браузере (без сети — заблокировать невозможно).
+  // Пользователь в любом случае получает файл, ошибки не показываются.
   try {
-    const resp = await fetch("/api/export", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        phrase: state.marketPhrase, otpPhrase: state.otpPhrase,
-        kpi,
-        dynamics: state.hist,
-        regions: safe(() => valuePoolData().rows, []),
-        // Брендовые запросы банков (как в SoS-блоке), реальные ряды из API.
-        competitors: safe(() => (brandSeries() || []).map((r) => ({ brand: r.brand, series: r.series })), []),
-        seasonality: { years: sm.years, months: MONTH_ABBR, market: sm.matrix, otp: so.matrix },
-        intents,
-      }),
-    });
-    if (!resp.ok) throw new Error("Не удалось сформировать файл (HTTP " + resp.status + "). Обновите страницу и попробуйте снова.");
-    const blob = await resp.blob(), url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url; a.download = "wordstat_" + (state.marketPhrase || "export").replace(/\s+/g, "_") + ".xlsx";
-    document.body.appendChild(a); a.click(); a.remove();
-    // Отложенный revoke: Safari может не успеть начать скачивание при
-    // немедленном отзыве blob-URL.
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
-  } catch (err) { showError("Выгрузка Excel: " + err.message); }
-  finally { btn.disabled = false; btn.textContent = label; }
+    downloadBlob(await postExport(fullPayload), fname + ".xlsx");
+    showError("");
+  } catch (e1) {
+    try {
+      downloadBlob(await postExport(minimalPayload), fname + ".xlsx");
+      softNote("Сетевой фильтр урезал выгрузку — скачана сокращенная версия Excel (Сводка + Динамика).");
+    } catch (e2) {
+      downloadBlob(exportCsvBlob(), fname + ".csv");
+      softNote("Сетевой фильтр блокирует выгрузку с сервера — данные скачаны в CSV (открывается в Excel).");
+    }
+  } finally { btn.disabled = false; btn.textContent = label; }
+}
+
+async function postExport(payload) {
+  const resp = await fetch("/api/export", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) throw new Error("HTTP " + resp.status);
+  return resp.blob();
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  // Отложенный revoke: Safari может не успеть начать скачивание при
+  // немедленном отзыве blob-URL.
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+// CSV-выгрузка из данных, уже загруженных в браузер: динамика + регионы.
+// BOM и ";" — чтобы русский Excel открыл файл без настройки импорта.
+function exportCsvBlob() {
+  const q = (s) => '"' + String(s == null ? "" : s).replace(/"/g, '""') + '"';
+  const rows = [];
+  rows.push([q("Аналитика Wordstat"), q(state.marketPhrase)].join(";"));
+  rows.push("");
+  rows.push([q("Период"), q("Рынок, запросов"), q("ОТП, запросов"), q("Доля ОТП, %")].join(";"));
+  const h = state.hist;
+  h.labels.forEach((lab, i) => {
+    const m = h.market[i], o = h.otp[i];
+    const share = m ? (o / m * 100).toFixed(4).replace(".", ",") : "";
+    rows.push([q(lab), m != null ? m : "", o != null ? o : "", q(share)].join(";"));
+  });
+  rows.push("");
+  rows.push([q("Регион"), q("Рынок"), q("ОТП"), q("Доля ОТП, %")].join(";"));
+  (state.regions || []).forEach((r) => {
+    rows.push([q(r.name), r.market, r.otp,
+      q(String(r.penetration).replace(".", ","))].join(";"));
+  });
+  return new Blob(["﻿" + rows.join("\r\n")], { type: "text/csv;charset=utf-8" });
+}
+
+// Ненавязчивое инфо-сообщение (не ошибка) в баннере под формой поиска.
+function softNote(msg) {
+  showError("");
+  const el = $("dataBanner");
+  el.className = "banner banner--info";
+  el.textContent = msg;
+  el.classList.remove("hidden");
 }
 
 // ------------------------------------------- бренды банков и SoS ----------

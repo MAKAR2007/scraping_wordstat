@@ -177,32 +177,44 @@
     if (!lastData) return;
     const btn = $("compareExportBtn"), label = btn.textContent;
     btn.disabled = true; btn.textContent = "…";
+    // Выгружаем ровно то, что на экране: срез периода + гранулярность.
+    const view = slicedView();
+    const per = $("cmpGran").value || "month";
+    const aggd = view.series.map((s) => aggCmp(view.keys, s.monthly, per));
+    const labels = aggd.length ? aggd[0].labels : [];
+    const series = view.series.map((s, i) => ({
+      phrase: s.phrase, monthly: aggd[i].values,
+      total: view.series[i].monthly.reduce((a, b) => a + (b || 0), 0),
+    }));
     try {
-      // Выгружаем ровно то, что на экране: срез периода + гранулярность.
-      const view = slicedView();
-      const per = $("cmpGran").value || "month";
-      const aggd = view.series.map((s) => aggCmp(view.keys, s.monthly, per));
-      const labels = aggd.length ? aggd[0].labels : [];
-      const series = view.series.map((s, i) => ({
-        phrase: s.phrase, monthly: aggd[i].values,
-        total: view.series[i].monthly.reduce((a, b) => a + (b || 0), 0),
-      }));
       const resp = await fetch("/api/compare/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ labels, series }),
       });
-      if (!resp.ok) throw new Error("Не удалось сформировать файл (HTTP " + resp.status + ")");
-      const blob = await resp.blob(), url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url; a.download = "wordstat_сравнение.xlsx";
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      dl(await resp.blob(), "wordstat_сравнение.xlsx");
     } catch (e) {
-      showErr(e.message);
+      // Сеть/фильтр недоступны — CSV собирается в браузере, без запросов.
+      const q = (s) => '"' + String(s == null ? "" : s).replace(/"/g, '""') + '"';
+      const rows = [[q("Период")].concat(series.map((s) => q(s.phrase))).join(";")];
+      labels.forEach((lab, i) => {
+        rows.push([q(lab)].concat(series.map((s) => s.monthly[i] != null ? s.monthly[i] : "")).join(";"));
+      });
+      rows.push([q("Итого")].concat(series.map((s) => s.total)).join(";"));
+      dl(new Blob(["﻿" + rows.join("\r\n")], { type: "text/csv;charset=utf-8" }),
+         "wordstat_сравнение.csv");
     } finally {
       btn.disabled = false; btn.textContent = label;
     }
+  }
+
+  function dl(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
   }
 
   function setLoading(on) {
