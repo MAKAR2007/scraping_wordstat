@@ -282,10 +282,22 @@ async function onSearch(e) {
 function renderBanner() {
   const el = $("dataBanner");
   const norm = (s) => (s || "").toLowerCase().replace("ё", "е").trim();
+  // КРИТИЧНО: модельные (синтетические) данные никогда не показываются
+  // молча — при исчерпании квоты API пользователь видит явное предупреждение
+  // и не примет заглушку за реальные цифры.
+  if (state.source === "synthetic") {
+    el.className = "banner banner--warn";
+    el.innerHTML = "<b>⚠️ Это НЕ реальные данные.</b> Живой Wordstat временно " +
+      "недоступен (обычно — исчерпан часовой лимит API), показана модельная " +
+      "заглушка. Не используйте эти цифры для выводов — повторите запрос " +
+      "через 10–15 минут.";
+    el.classList.remove("hidden");
+    return;
+  }
   if (state.source === "csv") {
     if (norm(state.queryPhrase) !== norm(state.marketPhrase)) {
       el.className = "banner banner--info";
-      el.innerHTML = "Показаны реальные данные ближайшего продукта: <b>" + state.marketPhrase + "</b>.";
+      el.innerHTML = "Показаны реальные данные ближайшего продукта: <b>" + esc(state.marketPhrase) + "</b>.";
       el.classList.remove("hidden");
     } else { el.classList.add("hidden"); }
     return;

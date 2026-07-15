@@ -9,6 +9,7 @@
 import datetime as dt
 import hmac
 import io
+import json
 import os
 import sqlite3
 import sys
@@ -116,6 +117,11 @@ def _init_stats():
             " ts TEXT NOT NULL, ip TEXT, kind TEXT NOT NULL, detail TEXT)")
         c.execute("CREATE INDEX IF NOT EXISTS ix_events_ts ON events(ts)")
         c.execute("CREATE INDEX IF NOT EXISTS ix_events_kind ON events(kind)")
+        # Кэш ответов Wordstat: месячные ряды меняются раз в месяц, а квота —
+        # 100 запросов/час, поэтому реальные ответы кэшируются на сутки.
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS api_cache ("
+            " k TEXT PRIMARY KEY, ts TEXT NOT NULL, data TEXT NOT NULL)")
 
 
 def _log_event(kind, detail=""):
@@ -137,6 +143,67 @@ _init_stats()
 # Каждый реальный HTTP-вызов Wordstat учитывается в статистике расходов.
 import yandex_client as _yc
 _yc.set_stats_hook(lambda path: _log_event("api_call", path))
+
+# Часовая квота Wordstat API (по умолчанию 100 запросов/час в AI Studio;
+# можно поднять через квоты Yandex Cloud и переопределить в .env).
+_API_HOUR_LIMIT = int(os.environ.get("WORDSTAT_HOUR_LIMIT", "100"))
+_CACHE_TTL_HOURS = float(os.environ.get("WORDSTAT_CACHE_TTL_HOURS", "24"))
+
+
+def _api_calls_last_hour():
+    try:
+        since = (dt.datetime.now() - dt.timedelta(hours=1)).isoformat(
+            timespec="seconds")
+        with _db() as c:
+            return c.execute(
+                "SELECT COUNT(*) FROM events WHERE kind='api_call' AND ts>=?",
+                (since,)).fetchone()[0]
+    except Exception:
+        return 0
+
+
+def _cache_get(key):
+    try:
+        with _db() as c:
+            row = c.execute("SELECT ts, data FROM api_cache WHERE k=?",
+                            (key,)).fetchone()
+        if not row:
+            return None
+        age = dt.datetime.now() - dt.datetime.fromisoformat(row[0])
+        if age.total_seconds() > _CACHE_TTL_HOURS * 3600:
+            return None
+        return json.loads(row[1])
+    except Exception:
+        return None
+
+
+def _cache_put(key, value):
+    try:
+        with _db_lock, _db() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO api_cache (k, ts, data) VALUES (?,?,?)",
+                (key, dt.datetime.now().isoformat(timespec="seconds"),
+                 json.dumps(value)))
+    except Exception:
+        pass
+
+
+def _cached_monthly(client, phrase, keys, devices=None):
+    """monthly_history со сквозным суточным кэшем (только реальные данные).
+
+    Ключевая защита от часовой квоты: повторные поиски одной фразы не тратят
+    ни одного вызова API и отвечают мгновенно.
+    """
+    if client.demo_mode:
+        return client.monthly_history(phrase, keys, devices=devices)
+    key = "mh|%s|%s|%s|%s" % (phrase.strip().lower(),
+                              ",".join(devices or []), keys[0], keys[-1])
+    hit = _cache_get(key)
+    if hit is not None:
+        return hit
+    series = client.monthly_history(phrase, keys, devices=devices)
+    _cache_put(key, series)
+    return series
 
 
 @app.after_request
@@ -200,7 +267,13 @@ def index():
 @app.route("/api/status")
 def status():
     client = WordstatClient()
-    return jsonify({"demo": client.demo_mode})
+    used = _api_calls_last_hour()
+    return jsonify({
+        "demo": client.demo_mode,
+        # Часовая квота Wordstat: сколько вызовов израсходовано за скользящий
+        # час — фронт предупреждает заранее, не дожидаясь отказа API.
+        "apiHour": {"used": used, "limit": _API_HOUR_LIMIT},
+    })
 
 
 @app.route("/api/products")
@@ -313,6 +386,7 @@ th{color:#6B7280;font-size:11px;text-transform:uppercase;letter-spacing:.4px}
 <h1>Админ-панель · Аналитика Wordstat</h1>
 <p class="sub">Статистика использования дашборда · тариф: %(tariff_note)s</p>
 <div class="cards">
+<div class="card"><div class="l">Квота API (скользящий час)</div><div class="v">%(api_hour)s / %(hour_limit)s</div><div class="f">лимит Yandex: %(hour_limit)s вызовов/час · кэш ответов 24 ч</div></div>
 <div class="card"><div class="l">Вызовы Wordstat API</div><div class="v">%(api_total)s</div><div class="f">сегодня %(api_today)s · 7 дней %(api_week)s</div></div>
 <div class="card"><div class="l">Расход на API (оценка)</div><div class="v g">%(rub_total)s</div><div class="f">%(rub_foot)s</div></div>
 <div class="card"><div class="l">Визиты</div><div class="v">%(vis_total)s</div><div class="f">сегодня %(vis_today)s (уник. %(uniq_today)s) · 7 дней %(vis_week)s (уник. %(uniq_week)s)</div></div>
@@ -334,6 +408,7 @@ th{color:#6B7280;font-size:11px;text-transform:uppercase;letter-spacing:.4px}
             ("%g" % _PRICE_PER_1000).replace(".", ",") +
             " ₽ за 1000 вызовов API (WORDSTAT_PRICE_RUB_PER_1000 в .env)"),
         "api_total": api_total, "api_today": api_today, "api_week": api_week,
+        "api_hour": _api_calls_last_hour(), "hour_limit": _API_HOUR_LIMIT,
         "rub_total": ("бесплатно" if _PRICE_PER_1000 == 0
                       else rub(api_total) + " ₽"),
         "rub_foot": ("тариф AI Studio: 0 ₽ за вызов" if _PRICE_PER_1000 == 0
@@ -370,9 +445,13 @@ def search():
     try:
         key, base, otp_name, hist, year, _my, _oy = \
             _phrase_history(phrase, devices, client, index)
-    except YandexError:
-        # API недоступен (права/квота/сеть) — не роняем сайт, а прозрачно
-        # откатываемся на локальные данные (CSV для известных продуктов).
+    except YandexError as exc:
+        # API недоступен (квота/сеть) — не роняем сайт, а откатываемся на
+        # модельные данные. Фолбэк логируется, а фронт показывает заметный
+        # предупреждающий баннер (demo=true в ответе) — молча синтетика
+        # пользователю не отдается.
+        app.logger.warning("Поиск ушел в модельные данные: %s", exc)
+        _log_event("api_fallback", "search «%s»: %s" % (phrase, str(exc)[:180]))
         _api_down_until["t"] = _time.time() + _API_COOLDOWN
         client = WordstatClient(force_demo=True)
         key, base, otp_name, hist, year, _my, _oy = \
@@ -414,8 +493,8 @@ def search():
     if not client.demo_mode and _api_devices(devices) is None:
         try:
             mobile = {
-                "market": client.monthly_history(base, hist["keys"],
-                                                 devices=["DEVICE_PHONE"]),
+                "market": _cached_monthly(client, base, hist["keys"],
+                                          devices=["DEVICE_PHONE"]),
                 "otp": _otp_series(base, hist["keys"], ["DEVICE_PHONE"], client),
             }
         except YandexError:
@@ -545,9 +624,10 @@ def brands():
     series = []
     for q in queries:
         try:
-            monthly = client.monthly_history(q, keys)
-        except YandexError:
+            monthly = _cached_monthly(client, q, keys)
+        except YandexError as exc:
             _api_down_until["t"] = _time.time() + _API_COOLDOWN
+            _log_event("api_fallback", "brands: %s" % str(exc)[:200])
             client = WordstatClient(force_demo=True)
             monthly = client.monthly_history(q, keys)
         series.append({"query": q, "monthly": [int(v) for v in monthly]})
@@ -755,11 +835,20 @@ def _otp_series(phrase, keys, devices, client):
 
     Сумма Wordstat-рядов «<фраза> <маркер>» по всем брендовым маркерам
     (кириллица, латиница, слитные написания, частая опечатка «опт банк»).
+    Все ряды идут через суточный кэш. Сбой ВТОРОСТЕПЕННОГО маркера (вклад
+    ~2% суммарно) не роняет поиск в демо — маркер просто пропускается;
+    обязателен только основной «отп» (97,6% объема).
     """
     total = [0] * len(keys)
     for marker in OTP_BRAND_MARKERS:
-        series = client.monthly_history("%s %s" % (phrase, marker), keys,
-                                        devices=devices)
+        try:
+            series = _cached_monthly(client, "%s %s" % (phrase, marker),
+                                     keys, devices=devices)
+        except YandexError:
+            if marker == OTP_BRAND_MARKERS[0]:
+                raise  # без основного маркера брендовый ряд не имеет смысла
+            _log_event("marker_skip", "%s %s" % (phrase, marker))
+            continue
         for i, v in enumerate(series):
             total[i] += int(v or 0)
     return total
@@ -795,7 +884,7 @@ def _phrase_history(phrase, devices, client, index):
             otp = [int(round(v * of)) for v in client.monthly_history(otp_phrase, keys)]
         else:
             dv = _api_devices(devices)
-            market = client.monthly_history(phrase, keys, devices=dv)
+            market = _cached_monthly(client, phrase, keys, devices=dv)
             # Брендовый ряд = прямые + косвенные запросы (см. OTP_BRAND_MARKERS).
             otp = _otp_series(phrase, keys, dv, client)
         key, base, otp_name = phrase, phrase, otp_phrase
@@ -820,7 +909,7 @@ def _compare_series(phrase, keys, devices, client):
     if client.demo_mode:
         mf, _of = _device_factors(devices)
         return [int(round(v * mf)) for v in client.monthly_history(phrase, keys)]
-    return client.monthly_history(phrase, keys, devices=_api_devices(devices))
+    return _cached_monthly(client, phrase, keys, devices=_api_devices(devices))
 
 
 def _brand_otp_series(client, hist):
@@ -828,7 +917,7 @@ def _brand_otp_series(client, hist):
     if client.demo_mode:
         return dataset.otp_brand_series()
     try:
-        return client.monthly_history("ОТП Банк", hist["keys"])
+        return _cached_monthly(client, "ОТП Банк", hist["keys"])
     except YandexError:
         return []
 
@@ -836,13 +925,20 @@ def _brand_otp_series(client, hist):
 def _live_subjects(client, phrase, devices, index):
     """Реальные веса субъектов РФ: распределение фразы по регионам из API.
 
-    Возвращает None при ошибке API или пустом распределении — тогда
-    вызывающий код откатывается на модельные веса.
+    Ответ кэшируется на сутки (как и месячные ряды). Возвращает None при
+    ошибке API или пустом распределении — тогда вызывающий код откатывается
+    на модельные веса.
     """
-    try:
-        resp = client.get_regions_distribution(phrase, devices=_api_devices(devices))
-    except YandexError:
-        return None
+    dv = _api_devices(devices)
+    ckey = "rd|%s|%s" % (phrase.strip().lower(), ",".join(dv or []))
+    resp = None if client.demo_mode else _cache_get(ckey)
+    if resp is None:
+        try:
+            resp = client.get_regions_distribution(phrase, devices=dv)
+        except YandexError:
+            return None
+        if not client.demo_mode:
+            _cache_put(ckey, resp)
     counts = {}
     for r in resp.get("results") or []:
         rid = str(r.get("region"))
