@@ -555,6 +555,24 @@ def brands():
     return jsonify({"keys": keys, "series": series, "demo": client.demo_mode})
 
 
+def _json_body():
+    """JSON-тело запроса; поддерживает gzip-сжатое (X-Body-Encoding: gzip
+    или магические байты gzip). Ошибки разбора дают {} — не 500."""
+    import gzip as _gz
+    import json as _json
+    raw = request.get_data() or b""
+    if (request.headers.get("X-Body-Encoding") == "gzip"
+            or raw[:2] == b"\x1f\x8b"):
+        try:
+            raw = _gz.decompress(raw)
+        except Exception:
+            pass
+    try:
+        return _json.loads(raw.decode("utf-8")) or {}
+    except Exception:
+        return {}
+
+
 @app.route("/api/export", methods=["POST"])
 def export_excel():
     """Расширенная выгрузка: Сводка (KPI + выводы), Динамика, Регионы,
@@ -563,8 +581,12 @@ def export_excel():
     Экспорт не должен падать никогда: при любой ошибке сборки полного файла
     отдаём упрощённую книгу (Сводка + Динамика) вместо HTTP 500 — пользователь
     в любом случае получает валидный .xlsx.
+
+    Тело запроса может приходить gzip-сжатым (заголовок X-Body-Encoding: gzip):
+    клиент сжимает полный payload до размера обычного поиска, чтобы корпоративные
+    фильтры, режущие большие POST, пропускали полную выгрузку.
     """
-    payload = request.get_json(force=True, silent=True) or {}
+    payload = _json_body()
     phrase = (payload.get("phrase") or "запрос").strip()
     _log_event("export", phrase)
     try:

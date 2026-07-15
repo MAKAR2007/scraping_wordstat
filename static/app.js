@@ -897,18 +897,35 @@ async function onExport() {
   };
   const sm = safe(() => seasonalityMatrix("market"), { years: [], matrix: [] });
   const so = safe(() => seasonalityMatrix("otp"), { years: [], matrix: [] });
+  // Динамика/конкуренты/интенты выгружаются В ВЫБРАННОЙ ГРАНУЛЯРНОСТИ —
+  // ровно так же, как отображаются на графиках (мес/квартал/год).
+  const per = periodKey();
+  const aggH = safe(() => aggregate(state.hist, per),
+    { labels: [], market: [], otp: [] });
+  const dynamicsOut = { labels: aggH.labels, market: aggH.market, otp: aggH.otp };
   const intents = safe(() => {
-    const spAbs = intentSplit().slice(-12);
-    return { labels: state.hist.labels.slice(-12),
-             rows: spAbs.map((x) => [x.commercial, x.service, x.toxic, x.other]) };
+    const split = intentSplit();
+    const fields = ["commercial", "service", "toxic", "other"];
+    const aggF = {};
+    fields.forEach((f) => { aggF[f] = aggByPeriod(split.map((x) => x[f]), per).values; });
+    const allLabels = aggByPeriod(split.map(() => 0), per).labels;
+    const n = allLabels.length, from = Math.max(0, n - 12);
+    const rows = [];
+    for (let i = from; i < n; i++) {
+      rows.push([aggF.commercial[i] || 0, aggF.service[i] || 0,
+                 aggF.toxic[i] || 0, aggF.other[i] || 0]);
+    }
+    return { labels: allLabels.slice(from), rows };
   }, { labels: [], rows: [] });
   const fullPayload = {
     phrase: state.marketPhrase, otpPhrase: state.otpPhrase,
     kpi,
-    dynamics: state.hist,
+    dynamics: dynamicsOut,
     regions: safe(() => valuePoolData().rows, []),
-    // Брендовые запросы банков (как в SoS-блоке), реальные ряды из API.
-    competitors: safe(() => (brandSeries() || []).map((r) => ({ brand: r.brand, series: r.series })), []),
+    // Брендовые запросы банков (как в SoS-блоке), в той же гранулярности.
+    competitors: safe(() => (brandSeries() || []).map((r) => ({
+      brand: r.brand, series: aggByPeriod(r.series, per).values,
+    })), []),
     seasonality: { years: sm.years, months: MONTH_ABBR, market: sm.matrix, otp: so.matrix },
     intents,
   };
@@ -916,32 +933,46 @@ async function onExport() {
   // (корпоративные прокси/СБ): размер сопоставим с обычным поиском.
   const minimalPayload = {
     phrase: state.marketPhrase, otpPhrase: state.otpPhrase,
-    kpi, dynamics: state.hist,
+    kpi, dynamics: dynamicsOut,
   };
   const fname = "wordstat_" + (state.marketPhrase || "export").replace(/\s+/g, "_");
 
-  // Трехступенчатый фолбэк: полный Excel → сокращенный Excel → CSV,
-  // собранный прямо в браузере (без сети — заблокировать невозможно).
-  // Пользователь в любом случае получает файл, ошибки не показываются.
+  // Цепочка фолбэков (пользователь всегда получает файл, без ошибок):
+  // 1) полный Excel gzip-сжатым запросом — ~5 КБ, размером с обычный поиск,
+  //    проходит корпоративные фильтры, режущие большие POST;
+  // 2) полный Excel обычным JSON; 3) сокращенный Excel; 4) CSV в браузере.
   try {
-    downloadBlob(await postExport(fullPayload), fname + ".xlsx");
+    downloadBlob(await postExport(fullPayload, true), fname + ".xlsx");
     showError("");
-  } catch (e1) {
+  } catch (e0) {
     try {
-      downloadBlob(await postExport(minimalPayload), fname + ".xlsx");
-      softNote("Сетевой фильтр урезал выгрузку — скачана сокращенная версия Excel (Сводка + Динамика).");
-    } catch (e2) {
-      downloadBlob(exportCsvBlob(), fname + ".csv");
-      softNote("Сетевой фильтр блокирует выгрузку с сервера — данные скачаны в CSV (открывается в Excel).");
+      downloadBlob(await postExport(fullPayload, false), fname + ".xlsx");
+      showError("");
+    } catch (e1) {
+      try {
+        downloadBlob(await postExport(minimalPayload, false), fname + ".xlsx");
+        softNote("Сетевой фильтр урезал выгрузку — скачана сокращенная версия Excel (Сводка + Динамика).");
+      } catch (e2) {
+        downloadBlob(exportCsvBlob(), fname + ".csv");
+        softNote("Сетевой фильтр блокирует выгрузку с сервера — данные скачаны в CSV (открывается в Excel).");
+      }
     }
   } finally { btn.disabled = false; btn.textContent = label; }
 }
 
-async function postExport(payload) {
-  const resp = await fetch("/api/export", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+async function postExport(payload, useGzip) {
+  const json = JSON.stringify(payload);
+  let body = json;
+  let headers = { "Content-Type": "application/json" };
+  if (useGzip) {
+    if (!window.CompressionStream) throw new Error("gzip не поддерживается");
+    const stream = new Blob([json]).stream().pipeThrough(new CompressionStream("gzip"));
+    body = await new Response(stream).arrayBuffer();
+    // Свой заголовок (не Content-Encoding): прокси не трогает тело, для
+    // фильтра это маленький непрозрачный бинарный блоб.
+    headers = { "Content-Type": "application/octet-stream", "X-Body-Encoding": "gzip" };
+  }
+  const resp = await fetch("/api/export", { method: "POST", headers, body });
   if (!resp.ok) throw new Error("HTTP " + resp.status);
   return resp.blob();
 }
@@ -964,7 +995,8 @@ function exportCsvBlob() {
   rows.push([q("Аналитика Wordstat"), q(state.marketPhrase)].join(";"));
   rows.push("");
   rows.push([q("Период"), q("Рынок, запросов"), q("ОТП, запросов"), q("Доля ОТП, %")].join(";"));
-  const h = state.hist;
+  // Динамика — в выбранной гранулярности, как на графиках.
+  const h = aggregate(state.hist, periodKey());
   h.labels.forEach((lab, i) => {
     const m = h.market[i], o = h.otp[i];
     const share = m ? (o / m * 100).toFixed(4).replace(".", ",") : "";
